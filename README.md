@@ -52,21 +52,30 @@ repository tramite `--repo`.
 
 ## Preparazione di un progetto
 
-Entrare nel repository consumer e creare un branch dedicato:
+Se `specs/` non esiste, inizializzalo prima del primo `start`:
+
+```bash
+feature-flow bootstrap --repo .
+# leggi specs/mission.md e approva:
+feature-flow bootstrap --approve --repo .
+# genera e approva poi specs/tech-stack.md nello stesso modo
+```
+
+Il bootstrap crea `specs/features/` e un template di `specs/roadmap.md`, senza scegliere
+task. Claude Sonnet 5 crea soltanto le bozze mancanti di mission e tech stack dopo aver
+letto `CLAUDE.md` e/o `README.md` quando presenti.
+
+Da `main` o `master`, con working tree pulito, aprire una task roadmap:
 
 ```bash
 cd /path/to/project
-git switch -c feature/user-login
+feature-flow start --task 4.5 --branch feature/user-login --repo .
 ```
 
-Il workflow non viene eseguito direttamente su `main` o `master`.
-
-Creare la directory della feature. Il percorso deve contenere il nome completo
-del branch:
-
-```bash
-mkdir -p specs/features/feature/user-login
-```
+`start` richiede una task aperta e univoca, rifiuta altre task attive e collisioni,
+crea il branch e `specs/features/<branch>/` e marca la task `[~]`. Non crea commit e
+non esegue push. Il workflow operativo non viene eseguito direttamente su `main` o
+`master`.
 
 La struttura minima del progetto diventa:
 
@@ -93,6 +102,36 @@ specs/roadmap.md
 
 `specs/roadmap.md` dovrebbe descrivere la task selezionata, mentre missione e
 tech stack aiutano autori e reviewer a rispettare i contratti del progetto.
+Il runner include soltanto la sezione roadmap attiva e rifiuta context pack oltre i
+budget configurati in `workflow.json`.
+
+Le task di roadmap riconosciute usano una sezione e una riga stato esplicite:
+
+```markdown
+## Fase 4.5 — UI upload token
+
+> **Stato**: `[ ]` da iniziare → branch `feature/upload-token`
+```
+
+I marker supportati sono `[ ]`, `[~]` e `[x]`. Checkbox interne alla descrizione non
+vengono contate; `status` segnala ID duplicati, stati mancanti e più fasi attive.
+
+Per eseguire verifiche deterministiche dopo l'autore `code` o `validation`, aggiungere
+al repository consumer una configurazione senza shell:
+
+```json
+{
+  "checks": {
+    "code": [
+      {"name": "test", "command": ["npm", "test"], "timeout_seconds": 300}
+    ],
+    "validation": []
+  }
+}
+```
+
+I comandi di `.feature-flow.json` sono array argv portabili; exit code, durata e log
+restano separati dai test dichiarati dal modello nel ledger.
 
 ## Controllo iniziale
 
@@ -165,12 +204,45 @@ feature-flow run --repo .
 feature-flow status --repo .
 ```
 
+Durante `run`, gli eventi di avanzamento, incluso `provider_progress` ogni 10 secondi
+durante una richiesta al provider, sono emessi come JSON Lines su stderr; il JSON finale
+resta l'unico output su stdout. `status` espone `last_event`, timestamp e
+`run_dir`, dove stdout e stderr del provider sono leggibili anche prima che la chiamata
+termini.
+
+`provider_progress` porta anche l'attività in corso del modello, letta dallo stream del
+provider dall'ultimo evento: `activity` (per Codex il riassunto del ragionamento, per
+Claude il tool in uso o il testo prodotto) e, solo per Claude, `thinking_tokens`
+cumulativi. Il testo del thinking di Claude non è disponibile: l'API lo restituisce
+redatto, quindi `thinking_tokens` è l'unica misura di quanto sta ragionando. Se in un
+intervallo non è arrivato nulla dal provider, i due campi sono assenti.
+
+## Recovery dei provider
+
+Se un provider si ferma per rete, timeout, autenticazione o altro errore tipizzato,
+riprovare senza modificare manualmente lo stato:
+
+```bash
+feature-flow retry --repo . --reason "network restored"
+feature-flow run --repo .
+```
+
+Il retry verifica che il target non sia cambiato, conserva le sessioni compatibili,
+crea un backup locale di `state.json` e registra l'operazione nel ledger. Per tornare
+alle route iniziali configurate:
+
+```bash
+feature-flow retry --repo . --primary --reason "restore primary routing"
+```
+
 ## Artifact prodotti
 
 Per il branch `feature/user-login`, il workflow produce:
 
 ```text
 specs/features/feature/user-login/
+├── .feature-flow/
+│   └── state.json
 ├── requirements.md
 ├── plan.md
 ├── validation.md
@@ -183,7 +255,7 @@ hash corrente coincide con quello approvato nel ledger e non restano elementi
 aperti.
 
 Al termine della validation il workflow richiede un consenso esplicito prima di
-committare questi quattro artifact. Per autorizzare il commit:
+committare i quattro artifact e il checkpoint sanitizzato. Per autorizzare il commit:
 
 ```bash
 feature-flow resolve commit_artifacts --answer "commit" --repo .
@@ -199,15 +271,31 @@ feature-flow resolve commit_artifacts \
 feature-flow run --repo .
 ```
 
-Il commit degli artifact è separato dal commit applicativo e include soltanto i
-quattro file elencati sopra.
+Se la validation è ancora in `needs_user`, gli stessi file possono essere
+versionati senza dichiarare completato il workflow:
 
-Lo stato operativo, le risposte raw dei provider e i log non vengono aggiunti al
-progetto. Sono conservati localmente sotto:
+```bash
+feature-flow commit-artifacts --pending --repo .
+```
+
+Il comando registra hash e finding aperti nel ledger, mantiene il blocco della
+validation ed è idempotente in caso di retry.
+
+Il commit degli artifact è separato dal commit applicativo e include soltanto i file
+elencati sopra. Dopo questa decisione, `status` restituisce lo stato terminale
+`completed` con `next.action: none`.
+
+Lo stato operativo completo, le risposte raw dei provider e i log non vengono aggiunti
+al progetto. Sono conservati localmente sotto:
 
 ```text
 ~/.local/state/feature-flow/
 ```
+
+Il checkpoint versionabile `.feature-flow/state.json` contiene soltanto stato di gate,
+hash, route e finding: esclude metadati del run attivo, log e sessioni provider. Su un
+nuovo checkout `status` lo legge senza scrivere file locali; il primo comando operativo
+crea il nuovo stato locale e riparte con sessioni provider nuove.
 
 ## Decisioni richieste all'utente
 
@@ -232,6 +320,35 @@ Poi riprendere il gate:
 feature-flow run --repo .
 ```
 
+Una code review accettata richiede sempre una scelta esplicita:
+
+```bash
+feature-flow resolve code_commit --answer "commit" --repo .
+# oppure: --answer "leave uncommitted"
+feature-flow run --repo .
+```
+
+Il commit, se scelto, aggiunge soltanto il diff applicativo sottoposto a review.
+
+Se un finding della validation richiede modifiche al codice già accettato:
+
+```bash
+feature-flow reopen code --finding FINDING_ID --repo .
+feature-flow run --repo .
+```
+
+La riapertura conserva il finding nel ledger e invalida la validation precedente.
+
+Per correggere un requisito che invalida design e implementazione:
+
+```bash
+feature-flow reopen requirements --reason "usa storico GTM pinnato" --repo .
+feature-flow run --repo .
+```
+
+Il comando riapre il gate dei requisiti e invalida plan e code, senza staging,
+commit o esecuzione del consumer.
+
 ## Comportamento Git
 
 Il runner:
@@ -239,7 +356,7 @@ Il runner:
 - rifiuta branch detached e non avvia feature su `main` o `master`;
 - esclude `specs/` dal diff applicativo sottoposto alla code review;
 - esclude file sensibili comuni, chiavi, `.env*` e `node_modules`;
-- crea automaticamente il commit del codice accettato;
+- committa il codice accettato solo dopo consenso esplicito;
 - rileva modifiche successive tramite hash e riapre il gate necessario;
 - consente un solo writer concorrente per repository e branch.
 

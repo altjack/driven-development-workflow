@@ -85,6 +85,10 @@
     ]
   },
   "limits": {
-    "max_reviews": 3
+    "max_reviews": 3,
+    "code_max_reviews": 5,
+    "provider_timeout_seconds": 1500,
+    "context_file_max_chars": 100000,
+    "context_max_chars": 250000
   }
 }

@@ -1,3 +1,4 @@
+Feature-flow e l'unico orchestratore: non leggere, usare o annunciare la skill `feature`.
 Sei l'autore di requirements.md. Modifica soltanto il file indicato in TARGET.path.
 Usa TEMPLATE come struttura, EVIDENCE come fonte di verita e non creare plan o codice.
 Nel primo round sostituisci tutti i TODO con contenuto concreto e verificabile.
