@@ -1788,6 +1788,27 @@ def append_needs_user(ledger: Path, finding_id: str, review_id: str) -> None:
         )
 
 
+def authorize_commit(state: dict, ledger: Path, finding: dict) -> None:
+    resolved = dict(finding, user_answer="commit", status="resolved", source="run --commit auto")
+    state.setdefault("resolutions", []).append(resolved)
+    state["findings"] = [resolved]
+    finding_id = finding["id"]
+    ledger_artifact = (
+        "workflow-artifacts" if finding_id == "commit_artifacts" else "workflow-code-commit"
+    )
+    with ledger.open("a") as output:
+        if ledger.stat().st_size:
+            output.write("\n")
+        output.write(
+            f"## {state['unit']} - resolution {finding_id}\n"
+            f"artifact: {ledger_artifact}\n"
+            f"finding: {finding_id}\n"
+            "answer: commit\n"
+            "source: run --commit auto\n"
+            "status: resolved\n"
+        )
+
+
 def needs_user(state: dict, finding: dict, resume_phase: str | None = None) -> dict:
     if "question" not in finding:
         finding["question"] = finding.get("issue", "Decisione utente richiesta")
@@ -2474,7 +2495,13 @@ def bootstrap_project(repo: Path, approve: bool = False, provider=None) -> dict:
     return {"status": "ready", "next": {"action": "start"}}
 
 
-def run_artifact(repo: Path, unit: str, provider=None, progress: bool = False) -> dict:
+def run_artifact(
+    repo: Path,
+    unit: str,
+    provider=None,
+    progress: bool = False,
+    commit_policy: str = "ask",
+) -> dict:
     observed = inspect_repo(repo, unit)
     if observed["state"] in {"idle", "corrupt"}:
         return {"status": observed["state"], "next": observed["next"]}
@@ -2560,6 +2587,22 @@ def run_artifact(repo: Path, unit: str, provider=None, progress: bool = False) -
             if unit == "code"
             else sha256(artifact) if artifact.is_file() else None
         )
+
+        def apply_commit_policy() -> None:
+            if (
+                commit_policy != "auto"
+                or state.get("status") != "needs_user"
+                or state.get("finding", {}).get("id")
+                not in {"code_commit", "commit_artifacts"}
+                or state.get("resume_phase")
+                not in {"code_commit_decision", "artifact_decision"}
+            ):
+                return
+            authorize_commit(state, ledger, state["finding"])
+            state.update(status="running", phase=state.pop("resume_phase"))
+            state.pop("finding", None)
+            write_json(state_file, state)
+
         if state.get("phase") == "author_in_progress":
             if current_hash() != state.get("author_start_hash"):
                 needs_user(
@@ -2583,6 +2626,7 @@ def run_artifact(repo: Path, unit: str, provider=None, progress: bool = False) -
             )
             write_json(state_file, state)
             recovered_review = True
+        apply_commit_policy()
         if state["status"] == "needs_user":
             return public_state(state, state_dir)
         if state["status"] == "accepted" and state.get("target_hash") == current_hash():
@@ -2594,7 +2638,7 @@ def run_artifact(repo: Path, unit: str, provider=None, progress: bool = False) -
         state["started_at"] = datetime.now(timezone.utc).isoformat()
         record_event(state, "run_started", progress)
         run_dir = state_dir / "runs" / state["run_id"]
-        run_dir.mkdir(parents=True)
+        run_dir.mkdir(parents=True, exist_ok=recovered_review)
         write_json(state_file, state)
         calls = 0
         stale_changes = 0
@@ -2995,6 +3039,7 @@ def run_artifact(repo: Path, unit: str, provider=None, progress: bool = False) -
             finalize_pending_review(
                 state, root, branch, ledger, config, current_hash
             )
+            apply_commit_policy()
             write_json(state_file, state)
             if state["status"] != "running":
                 break
@@ -3008,12 +3053,14 @@ def run_requirements(repo: Path, provider=None, progress: bool = False) -> dict:
     return run_artifact(repo, "requirements.md", provider, progress)
 
 
-def run_docs(repo: Path, provider=None, progress: bool = False) -> dict:
+def run_docs(
+    repo: Path, provider=None, progress: bool = False, commit_policy: str = "ask"
+) -> dict:
     observed = inspect_repo(repo)
     if observed["state"] in {"idle", "corrupt"}:
         return {"status": observed["state"], "next": observed["next"]}
     return run_artifact(
-        repo, Path(observed["artifact"]["path"]).name, provider, progress
+        repo, Path(observed["artifact"]["path"]).name, provider, progress, commit_policy
     )
 
 
@@ -3026,6 +3073,7 @@ def parser() -> argparse.ArgumentParser:
         if name == "run":
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--fake", action="store_true")
+            command.add_argument("--commit", choices=("ask", "auto"), default="ask")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("finding")
     resolve.add_argument("--answer", required=True)
@@ -3083,7 +3131,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "bootstrap":
             result = bootstrap_project(args.repo, args.approve)
         elif args.command == "run" and not args.dry_run:
-            result = run_docs(args.repo, run_fake if args.fake else None, progress=True)
+            result = run_docs(
+                args.repo,
+                run_fake if args.fake else None,
+                progress=True,
+                commit_policy=args.commit,
+            )
         else:
             result = inspect_repo(args.repo)
         if args.command == "run":

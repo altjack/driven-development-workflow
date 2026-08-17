@@ -198,6 +198,20 @@ feature-flow run --repo .
 feature-flow run --repo .
 ```
 
+Sul percorso felice il workflow si ferma comunque due volte per chiedere il
+consenso ai commit (`code_commit` e `commit_artifacts`). Per anticipare
+entrambi i consensi al momento del lancio:
+
+```bash
+feature-flow run --repo . --commit auto
+```
+
+La pre-autorizzazione vale solo per l'invocazione corrente, risponde anche a
+una decisione di commit già pendente e viene registrata nel ledger con
+`source: run --commit auto`. Ogni altro `needs_user` (finding, check falliti,
+errori provider) ferma il workflow come sempre; se il commit fallisce, il run
+si ferma come in modalità interattiva.
+
 È possibile controllare il progresso in qualsiasi momento:
 
 ```bash
@@ -255,7 +269,8 @@ hash corrente coincide con quello approvato nel ledger e non restano elementi
 aperti.
 
 Al termine della validation il workflow richiede un consenso esplicito prima di
-committare i quattro artifact e il checkpoint sanitizzato. Per autorizzare il commit:
+committare i quattro artifact e il checkpoint sanitizzato (salvo pre-autorizzazione
+con `run --commit auto`). Per autorizzare il commit:
 
 ```bash
 feature-flow resolve commit_artifacts --answer "commit" --repo .
@@ -320,7 +335,8 @@ Poi riprendere il gate:
 feature-flow run --repo .
 ```
 
-Una code review accettata richiede sempre una scelta esplicita:
+Una code review accettata richiede sempre una scelta esplicita, interattiva
+oppure anticipata al lancio con `run --commit auto`:
 
 ```bash
 feature-flow resolve code_commit --answer "commit" --repo .

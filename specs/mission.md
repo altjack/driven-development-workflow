@@ -43,7 +43,8 @@ Il runner:
   `master`;
 - esclude `specs/` dal diff applicativo sottoposto alla code review;
 - esclude file sensibili comuni, chiavi, `.env*` e `node_modules`;
-- committa il codice accettato solo dopo consenso esplicito dell'utente;
+- committa il codice accettato solo dopo consenso esplicito dell'utente,
+  interattivo o anticipato al lancio con `run --commit auto`;
 - rileva modifiche successive tramite hash e riapre il gate necessario;
 - consente un solo writer concorrente per repository e branch.
 

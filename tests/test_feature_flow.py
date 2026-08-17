@@ -382,6 +382,99 @@ class FeatureFlowTest(unittest.TestCase):
                 feature_flow.git(repo, "status", "--porcelain").split(),
             )
 
+    def test_run_commit_auto_preauthorizes_code_and_artifact_commits(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
+            repo, feature_dir = self._repo(directory)
+            (repo / "app.py").write_text("VALUE = 1\n")
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.name", "Feature Flow Test"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.email", "test@example.invalid"],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-m", "base"],
+                check=True,
+                capture_output=True,
+            )
+            base_commit = feature_flow.git(repo, "rev-parse", "HEAD")
+
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                feature_flow.run_docs(repo, feature_flow.run_fake, commit_policy="auto")
+                feature_flow.run_docs(repo, feature_flow.run_fake, commit_policy="auto")
+                code_result = feature_flow.run_docs(
+                    repo, feature_flow.run_fake, commit_policy="auto"
+                )
+                validation_result = feature_flow.run_docs(
+                    repo, feature_flow.run_fake, commit_policy="auto"
+                )
+                final_status = feature_flow.inspect_repo(repo)
+                portable_relative = str(
+                    (feature_dir / ".feature-flow" / "state.json").relative_to(repo)
+                )
+                committed_portable = json.loads(
+                    feature_flow.git(repo, "show", f"HEAD:{portable_relative}")
+                )
+
+            self.assertEqual(
+                (code_result["status"], code_result["code_commit"]["status"]),
+                ("accepted", "committed"),
+            )
+            self.assertNotEqual(code_result["result_commit"], base_commit)
+            self.assertEqual(
+                (validation_result["status"], validation_result["artifact_commit"]["status"]),
+                ("accepted", "committed"),
+            )
+            self.assertEqual(final_status["state"], "completed")
+            self.assertEqual(
+                (committed_portable["status"], committed_portable["phase"]),
+                ("accepted", "closed"),
+            )
+            ledger = (feature_dir / "review-ledger.md").read_text()
+            self.assertEqual(ledger.count("source: run --commit auto"), 2)
+            self.assertIn("artifact: workflow-code-commit", ledger)
+            self.assertIn("artifact: workflow-artifacts", ledger)
+
+    def test_run_commit_auto_resumes_a_pending_commit_decision(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
+            repo, feature_dir = self._repo(directory)
+            (repo / "app.py").write_text("VALUE = 1\n")
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.name", "Feature Flow Test"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.email", "test@example.invalid"],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-m", "base"],
+                check=True,
+                capture_output=True,
+            )
+
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                feature_flow.run_docs(repo, feature_flow.run_fake)
+                feature_flow.run_docs(repo, feature_flow.run_fake)
+                pending = feature_flow.run_docs(repo, feature_flow.run_fake)
+                resumed = feature_flow.run_docs(
+                    repo, feature_flow.run_fake, commit_policy="auto"
+                )
+
+            self.assertEqual(
+                (pending["status"], pending["finding"]), ("needs_user", "code_commit")
+            )
+            self.assertEqual(
+                (resumed["status"], resumed["code_commit"]["status"]),
+                ("accepted", "committed"),
+            )
+            ledger = (feature_dir / "review-ledger.md").read_text()
+            self.assertEqual(ledger.count("source: run --commit auto"), 1)
+
     def test_fake_provider_resumes_session(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
