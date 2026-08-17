@@ -390,6 +390,7 @@ def safe_code_path(relative: str) -> bool:
             "id_ed25519",
             "node_modules",
             ".next",
+            ".cursor",
             "graphify-out",
         }
         or path.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}

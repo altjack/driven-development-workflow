@@ -42,6 +42,7 @@ class FeatureFlowTest(unittest.TestCase):
 
     def test_safe_code_path_excludes_generated_next_output(self):
         self.assertFalse(feature_flow.safe_code_path("web/.next/dev/static/chunk.js"))
+        self.assertFalse(feature_flow.safe_code_path(".cursor/debug.log"))
         self.assertFalse(feature_flow.safe_code_path("graphify-out/graph.json"))
         self.assertTrue(feature_flow.safe_code_path("web/app/page.tsx"))
 
