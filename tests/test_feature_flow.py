@@ -619,7 +619,7 @@ class FeatureFlowTest(unittest.TestCase):
             self.assertEqual(len(list((state_dir / "runs" / result["run_id"]).glob("*.json"))), 2)
             self.assertLess(len(completed.stdout.encode()), 1024)
             with mock.patch.dict(os.environ, {"HOME": home}):
-                resumed = feature_flow.run_requirements(repo)
+                resumed = feature_flow.run_artifact(repo, "requirements.md")
             self.assertEqual(
                 (resumed["status"], resumed["review_round"], resumed["run_id"]),
                 ("accepted", 1, result["run_id"]),
@@ -650,7 +650,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
                 status = feature_flow.inspect_repo(repo)
                 with self.assertRaisesRegex(ValueError, "cannot be resumed"):
                     feature_flow.resolve_finding(repo, "C1", "Esegui una quarta review")
@@ -745,7 +745,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
                 status = feature_flow.inspect_repo(repo, "requirements.md")
             ledger = (feature_dir / "review-ledger.md").read_text()
             self.assertEqual((result["status"], result["review_round"], reviews), ("accepted", 1, 1))
@@ -776,7 +776,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
                 resolved = feature_flow.resolve_finding(repo, "reviewer_output", "Riprova la review")
             self.assertEqual((result["status"], result["finding"]), ("needs_user", "reviewer_output"))
             self.assertIn("resume_command", result)
@@ -943,11 +943,8 @@ class FeatureFlowTest(unittest.TestCase):
             },
         )
 
-    def test_config_schema_is_packaged_and_versioned(self):
-        schema = json.loads(feature_flow.CONFIG_SCHEMA_PATH.read_text())
+    def test_review_limits_match_policy(self):
         config = feature_flow.load_config()
-        self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
-        self.assertEqual(schema["properties"]["version"]["const"], feature_flow.CONFIG_VERSION)
         self.assertEqual(config["version"], feature_flow.CONFIG_VERSION)
         self.assertEqual(
             (
@@ -1063,7 +1060,7 @@ class FeatureFlowTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(
                 feature_flow, "run_codex", side_effect=author
             ) as codex, mock.patch.object(feature_flow, "run_claude", side_effect=reviewer) as claude:
-                result = feature_flow.run_requirements(repo)
+                result = feature_flow.run_artifact(repo, "requirements.md")
 
             self.assertEqual((result["status"], result["review_round"]), ("accepted", 1))
             self.assertEqual(claude.call_count, 1)
@@ -1095,7 +1092,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
             state = json.loads((Path(result["state_dir"]) / "state.json").read_text())
             self.assertEqual(
                 calls,
@@ -1139,7 +1136,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
             self.assertEqual(
                 calls,
                 [
@@ -1170,7 +1167,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
 
             self.assertEqual(calls, ["author", "reviewer"])
             self.assertEqual(result["finding"], "reviewer_provider_network")
@@ -1200,7 +1197,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                paused = feature_flow.run_requirements(repo, provider)
+                paused = feature_flow.run_artifact(repo, "requirements.md", provider)
                 paused_state = json.loads(
                     (Path(paused["state_dir"]) / "state.json").read_text()
                 )
@@ -1219,7 +1216,7 @@ class FeatureFlowTest(unittest.TestCase):
                         0,
                     )
                 retry = json.loads(output.getvalue())
-                resumed = feature_flow.run_requirements(repo, provider)
+                resumed = feature_flow.run_artifact(repo, "requirements.md", provider)
                 final_state = json.loads(
                     (Path(paused["state_dir"]) / "state.json").read_text()
                 )
@@ -1350,14 +1347,14 @@ class FeatureFlowTest(unittest.TestCase):
                 feature_flow, "write_json", side_effect=crash_before_final_state
             ):
                 with self.assertRaises(KeyboardInterrupt):
-                    feature_flow.run_requirements(repo, provider)
+                    feature_flow.run_artifact(repo, "requirements.md", provider)
                 state_file = feature_flow.state_dir_for(
                     repo.resolve(), "16-07-2026_feature-flow"
                 ) / "state.json"
 
             pending = json.loads(state_file.read_text())
             with mock.patch.dict(os.environ, {"HOME": home}):
-                recovered = feature_flow.run_requirements(repo, provider)
+                recovered = feature_flow.run_artifact(repo, "requirements.md", provider)
             state = json.loads(state_file.read_text())
             ledger = (feature_dir / "review-ledger.md").read_text()
 
@@ -1608,7 +1605,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
             self.assertEqual(
                 calls,
                 [
@@ -1649,7 +1646,7 @@ class FeatureFlowTest(unittest.TestCase):
                 return feature_flow.run_fake(model, effort, prompt, cwd, session_id)
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
                 status = feature_flow.inspect_repo(repo)
             self.assertEqual(result["status"], "needs_user")
             self.assertEqual(result["review_round"], 0)
@@ -1708,7 +1705,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                paused = feature_flow.run_requirements(repo, provider)
+                paused = feature_flow.run_artifact(repo, "requirements.md", provider)
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(
@@ -1724,7 +1721,7 @@ class FeatureFlowTest(unittest.TestCase):
                         ),
                         0,
                     )
-                resumed = feature_flow.run_requirements(repo, provider)
+                resumed = feature_flow.run_artifact(repo, "requirements.md", provider)
 
             self.assertEqual(paused["status"], "needs_user")
             self.assertIn("feature-flow resolve C2", paused["resume_command"])
@@ -1770,7 +1767,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}):
-                result = feature_flow.run_requirements(repo, provider)
+                result = feature_flow.run_artifact(repo, "requirements.md", provider)
             ledger = (feature_dir / "review-ledger.md").read_text()
             self.assertEqual((result["status"], result["review_round"], reviews), ("accepted", 1, 2))
             self.assertEqual(ledger.count("## requirements.md - round"), 1)
@@ -1866,7 +1863,7 @@ class FeatureFlowTest(unittest.TestCase):
 
             def run_workflow():
                 try:
-                    feature_flow.run_requirements(repo, provider)
+                    feature_flow.run_artifact(repo, "requirements.md", provider)
                 except BaseException as error:
                     errors.append(error)
 

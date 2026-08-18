@@ -20,7 +20,6 @@ from uuid import uuid4
 
 
 CONFIG_PATH = Path(__file__).with_name("workflow.json")
-CONFIG_SCHEMA_PATH = Path(__file__).with_name("workflow.schema.json")
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 TEMPLATES_DIR = Path(__file__).with_name("templates")
 MAIN_BRANCHES = {"main", "master"}
@@ -523,7 +522,7 @@ def artifact_ready(path: Path) -> bool:
         return has_real_plan(path)
     if path.name == "validation.md":
         return has_real_validation(path)
-        raise ValueError(f"unsupported docs artifact: {path.name}")
+    raise ValueError(f"unsupported docs artifact: {path.name}")
 
 
 def latest_ledger_block(ledger: Path, artifact: Path) -> str | None:
@@ -1218,11 +1217,17 @@ def normalized_process(
     stdout_path: Path,
     stderr_path: Path,
     extra_logs: dict | None = None,
+    timed_out: bool = False,
 ) -> dict:
     logs = {"stdout": str(stdout_path), "stderr": str(stderr_path)}
     logs.update(extra_logs or {})
-    ok = process.returncode == 0 and bool(session_id) and response is not None
-    return {
+    ok = (
+        not timed_out
+        and process.returncode == 0
+        and bool(session_id)
+        and response is not None
+    )
+    result = {
         "ok": ok,
         "provider": provider,
         "model": model,
@@ -1230,9 +1235,18 @@ def normalized_process(
         "session_id": session_id,
         "response": response,
         "returncode": process.returncode,
-        "error": None if ok else ("process_failed" if process.returncode else "invalid_output"),
+        "error": None
+        if ok
+        else "provider_timeout"
+        if timed_out
+        else "process_failed"
+        if process.returncode
+        else "invalid_output",
         "logs": logs,
     }
+    if timed_out:
+        result["error_category"] = "timeout"
+    return result
 
 
 def provider_activity(chunk: str) -> dict:
@@ -1347,32 +1361,6 @@ def run_consumer_checks(root: Path, unit: str, run_dir: Path) -> list[dict]:
     return results
 
 
-def timeout_process(
-    provider: str,
-    model: str,
-    effort: str,
-    process: subprocess.CompletedProcess,
-    session_id: str | None,
-    stdout_path: Path,
-    stderr_path: Path,
-    extra_logs: dict | None = None,
-) -> dict:
-    logs = {"stdout": str(stdout_path), "stderr": str(stderr_path)}
-    logs.update(extra_logs or {})
-    return {
-        "ok": False,
-        "provider": provider,
-        "model": model,
-        "effort": effort,
-        "session_id": session_id,
-        "response": None,
-        "returncode": process.returncode,
-        "error": "provider_timeout",
-        "error_category": "timeout",
-        "logs": logs,
-    }
-
-
 def run_claude(
     model: str,
     effort: str,
@@ -1404,8 +1392,16 @@ def run_claude(
     args = (command, cwd, stdout_path, stderr_path, load_config()["limits"]["provider_timeout_seconds"])
     process, timed_out = run_logged_process(*args, progress) if progress else run_logged_process(*args)
     if timed_out:
-        return timeout_process(
-            "claude", model, effort, process, session_id, stdout_path, stderr_path
+        return normalized_process(
+            "claude",
+            model,
+            effort,
+            process,
+            session_id,
+            None,
+            stdout_path,
+            stderr_path,
+            timed_out=True,
         )
     result = {}
     for line in (process.stdout or "").splitlines():
@@ -1488,15 +1484,17 @@ def run_codex(
     args = (command, cwd, stdout_path, stderr_path, load_config()["limits"]["provider_timeout_seconds"])
     process, timed_out = run_logged_process(*args, progress) if progress else run_logged_process(*args)
     if timed_out:
-        return timeout_process(
+        return normalized_process(
             "codex",
             model,
             effort,
             process,
             session_id,
+            None,
             stdout_path,
             stderr_path,
             {"response": str(response_path)},
+            timed_out=True,
         )
     thread_id = session_id
     for line in (process.stdout or "").splitlines():
@@ -3047,10 +3045,6 @@ def run_artifact(
         record_event(state, "run_finished", progress, status=state["status"])
         write_json(state_file, state)
         return public_state(state, state_dir)
-
-
-def run_requirements(repo: Path, provider=None, progress: bool = False) -> dict:
-    return run_artifact(repo, "requirements.md", provider, progress)
 
 
 def run_docs(

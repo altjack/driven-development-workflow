@@ -24,7 +24,6 @@ packages = [
 [tool.setuptools.package-data]
 feature_flow = [
   "workflow.json",
-  "workflow.schema.json",
   "prompts/*.txt",
   "templates/*.md",
 ]

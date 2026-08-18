@@ -26,8 +26,7 @@
   un commit.
 - Artifact di feature in Markdown (`requirements.md`, `plan.md`,
   `validation.md`, `review-ledger.md`).
-- Checkpoint versionabile in JSON (`.feature-flow/state.json`), con schema
-  descritto in `feature_flow/workflow.schema.json`.
+- Checkpoint versionabile in JSON (`.feature-flow/state.json`).
 - Configurazione opzionale dei check del progetto consumer in
   `.feature-flow.json` (JSON, comandi come array argv, senza shell).
 - Output di `run`/`status` in JSON compatto su stdout; eventi di avanzamento
