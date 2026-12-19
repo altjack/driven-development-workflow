@@ -553,6 +553,94 @@ class FeatureFlowTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "check command"):
                 feature_flow.consumer_checks(repo, "code")
 
+    def test_failed_checks_retry_author_before_review_and_stop_at_limit(self):
+        for unit in ("code", "validation.md"):
+            for recovers in (True, False):
+                with self.subTest(unit=unit, recovers=recovers), tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state_home, mock.patch.object(Path, "home", return_value=Path(state_home)):
+                    repo, feature_dir = self._repo(directory)
+                    target = repo / "feature-flow-fake-change.txt" if unit == "code" else feature_dir / "validation.md"
+                    command = [sys.executable, "-c", f"from pathlib import Path; import sys; print('check diagnostic'); sys.exit(0 if 'CHECK_FIXED' in Path({str(target)!r}).read_text() else 1)"]
+                    (repo / ".feature-flow.json").write_text(json.dumps({"checks": {
+                        "code" if unit == "code" else "validation": [{"name": "repair", "command": command}]
+                    }}))
+                    feature_flow.git(repo, "add", ".feature-flow.json")
+                    feature_flow.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+                    feature_flow.run_docs(repo, feature_flow.run_fake)
+                    feature_flow.run_docs(repo, feature_flow.run_fake)
+                    if unit == "validation.md":
+                        feature_flow.run_docs(repo, feature_flow.run_fake)
+                        feature_flow.resolve_finding(repo, "code_commit", "leave uncommitted")
+                        result = feature_flow.run_docs(repo, feature_flow.run_fake)
+                        self.assertEqual(result["checks_status"], "not_configured")
+                    authors, reviewers = [], []
+
+                    def provider(model, effort, prompt, cwd, session_id=None):
+                        request = json.loads(prompt)
+                        if request["CONTROL"]["role"] == "author":
+                            authors.append(request)
+                            if len(authors) > 1:
+                                finding = request["OPEN FINDINGS"][-1]
+                                self.assertEqual(finding["id"], "consumer_check_failed")
+                                check = json.loads(finding["evidence"])[0]
+                                self.assertEqual(check["command"], command)
+                                self.assertEqual(check["exit_code"], 1)
+                                self.assertEqual(Path(check["logs"]["stdout"]).read_text(), "check diagnostic\n")
+                        else:
+                            reviewers.append(request)
+                            self.assertIn("CHECK_FIXED", target.read_text())
+                        response = feature_flow.run_fake(model, effort, prompt, cwd, session_id)
+                        if request["CONTROL"]["role"] == "author" and recovers and len(authors) == 2:
+                            target.write_text(target.read_text() + "\nCHECK_FIXED\n")
+                        return response
+
+                    if not recovers:
+                        def interrupted_provider(model, effort, prompt, cwd, session_id=None):
+                            if json.loads(prompt)["CONTROL"]["role"] == "author" and len(authors) == 1:
+                                raise KeyboardInterrupt
+                            return provider(model, effort, prompt, cwd, session_id)
+
+                        with self.assertRaises(KeyboardInterrupt):
+                            feature_flow.run_docs(repo, interrupted_provider)
+                        checkpoint = json.loads((feature_dir / feature_flow.PORTABLE_STATE).read_text())
+                        self.assertEqual(checkpoint["check_retries"], 1)
+                    result = feature_flow.run_docs(repo, provider)
+                    state_path = Path(result["state_dir"]) / "state.json"
+                    state = json.loads(state_path.read_text())
+                    self.assertEqual(len(authors), 2 if recovers else 3)
+                    self.assertEqual(len(reviewers), 1 if recovers else 0)
+                    self.assertEqual(result["checks_status"], "passed" if recovers else "failed")
+                    self.assertEqual(result["finding"], ("code_commit" if unit == "code" else "commit_artifacts") if recovers else "consumer_check_failed")
+                    logs = [check["logs"]["stdout"] for check in state["verified_checks"]]
+                    self.assertEqual(len(set(logs)), len(authors))
+                    self.assertTrue(all(Path(log).read_text() == "check diagnostic\n" for log in logs))
+                    portable = json.loads(feature_flow.portable_state_path(repo, state["branch"]).read_text())
+                    self.assertEqual(portable["check_retries"], 1 if recovers else 2)
+                    if not recovers:
+                        feature_flow.run_docs(repo, provider)
+                        self.assertEqual(len(authors), 3)
+                        if unit == "validation.md":
+                            reopened = feature_flow.reopen_code(repo, "consumer_check_failed")
+                            self.assertEqual(reopened["unit"], "code")
+
+    def test_failed_validation_check_that_changes_code_stops_without_retry(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as state_home, mock.patch.object(Path, "home", return_value=Path(state_home)):
+            repo, _ = self._repo(directory)
+            feature_flow.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base")
+            for _ in range(3):
+                feature_flow.run_docs(repo, feature_flow.run_fake)
+            feature_flow.resolve_finding(repo, "code_commit", "leave uncommitted")
+            feature_flow.run_docs(repo, feature_flow.run_fake)
+
+            def mutate_code(root, unit, run_dir):
+                (root / "feature-flow-fake-change.txt").write_text("unexpected change\n")
+                return [{"name": "mutating-check", "status": "failed"}]
+
+            with mock.patch.object(feature_flow.run_author, "run_consumer_checks", side_effect=mutate_code) as checks:
+                result = feature_flow.run_docs(repo, feature_flow.run_fake)
+            self.assertEqual(result["finding"], "consumer_check_changed_code")
+            self.assertEqual(result["review_round"], 0)
+            self.assertEqual(checks.call_count, 1)
+
     def test_artifact_commit_can_be_skipped_after_consent(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
             repo, feature_dir = self._repo(directory)
@@ -804,10 +892,36 @@ class FeatureFlowTest(unittest.TestCase):
             config["limits"].update(
                 context_file_max_chars=1000, context_max_chars=10000
             )
-            with mock.patch.object(feature_flow, "load_config", return_value=config):
+            with mock.patch.object(feature_flow.context, "load_config", return_value=config):
                 with self.assertRaisesRegex(ValueError, "context file budget exceeded"):
                     feature_flow.context_pack(
                         repo, feature_dir / "requirements.md", "author", 0, None, []
+                    )
+
+    def test_validation_context_allows_accepted_code_up_to_its_dedicated_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, feature_dir = self._repo(directory)
+            validation = feature_dir / "validation.md"
+            (feature_dir / "requirements.md").write_text("# Requirements\n")
+            (feature_dir / "plan.md").write_text("# Plan\n")
+            config = copy.deepcopy(feature_flow.load_config())
+
+            with mock.patch.object(feature_flow.context, "load_config", return_value=config), mock.patch.object(
+                feature_flow.context, "code_snapshot", return_value="x" * 100001
+            ):
+                pack = feature_flow.context_pack(
+                    repo, validation, "author", 0, None, [], "base"
+                )
+            self.assertIn("accepted-code.diff", pack)
+
+            with mock.patch.object(feature_flow.context, "load_config", return_value=config), mock.patch.object(
+                feature_flow.context, "code_snapshot", return_value="x" * 200001
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "accepted-code.diff has 200001 chars, limit 200000"
+                ):
+                    feature_flow.context_pack(
+                        repo, validation, "author", 0, None, [], "base"
                     )
 
     def test_roadmap_summary_parses_phase_status_only(self):
@@ -967,15 +1081,9 @@ class FeatureFlowTest(unittest.TestCase):
 
         unreachable = copy.deepcopy(config)
         unreachable["docs"]["fallbacks"].append(
-            {
-                "on": {
-                    "role": "author",
-                    "provider": "codex",
-                    "model": "unreachable-model",
-                },
-                "stop": "needs_user",
-            }
+            copy.deepcopy(unreachable["docs"]["fallbacks"][0])
         )
+        unreachable["docs"]["fallbacks"][-1]["on"]["model"] = "unreachable-model"
         with self.assertRaisesRegex(ValueError, "unreachable fallback trigger"):
             feature_flow.validate_config(unreachable)
 
@@ -1058,8 +1166,8 @@ class FeatureFlowTest(unittest.TestCase):
                 }
 
             with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(
-                feature_flow, "run_codex", side_effect=author
-            ) as codex, mock.patch.object(feature_flow, "run_claude", side_effect=reviewer) as claude:
+                feature_flow.fallback, "run_codex", side_effect=author
+            ) as codex, mock.patch.object(feature_flow.fallback, "run_claude", side_effect=reviewer) as claude:
                 result = feature_flow.run_artifact(repo, "requirements.md")
 
             self.assertEqual((result["status"], result["review_round"]), ("accepted", 1))
@@ -1344,7 +1452,7 @@ class FeatureFlowTest(unittest.TestCase):
                 real_write(path, value)
 
             with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(
-                feature_flow, "write_json", side_effect=crash_before_final_state
+                feature_flow.run_context, "write_json", side_effect=crash_before_final_state
             ):
                 with self.assertRaises(KeyboardInterrupt):
                     feature_flow.run_artifact(repo, "requirements.md", provider)
@@ -1435,7 +1543,7 @@ class FeatureFlowTest(unittest.TestCase):
                     original_write_json(path, value)
 
                 with mock.patch.object(
-                    feature_flow, "write_json", side_effect=crash_after_commit
+                    feature_flow.lifecycle, "write_json", side_effect=crash_after_commit
                 ):
                     with self.assertRaises(KeyboardInterrupt):
                         feature_flow.commit_pending_artifacts(repo)
@@ -1548,7 +1656,7 @@ class FeatureFlowTest(unittest.TestCase):
                 head_before = feature_flow.git(repo, "rev-parse", "HEAD")
                 staged_before = feature_flow.git(repo, "diff", "--cached", "--name-only")
                 output = io.StringIO()
-                with mock.patch.object(feature_flow, "run_consumer_checks") as checks, contextlib.redirect_stdout(output):
+                with mock.patch.object(feature_flow.run_author, "run_consumer_checks") as checks, contextlib.redirect_stdout(output):
                     self.assertEqual(
                         feature_flow.main(
                             [
@@ -1953,7 +2061,7 @@ class FeatureFlowTest(unittest.TestCase):
                 }
             )
             script = f"import time; print({event!r}, flush=True); time.sleep(0.05)"
-            with mock.patch.object(feature_flow, "PROGRESS_INTERVAL_SECONDS", 0.01):
+            with mock.patch.object(feature_flow.process, "PROGRESS_INTERVAL_SECONDS", 0.01):
                 feature_flow.run_logged_process(
                     [sys.executable, "-c", script],
                     root,
@@ -2038,8 +2146,8 @@ class FeatureFlowTest(unittest.TestCase):
                 )
 
             author_prompt = json.dumps({"CONTROL": {"role": "author"}})
-            with mock.patch.object(feature_flow, "active_run_dir", return_value=run_dir), mock.patch.object(
-                feature_flow, "run_logged_process", side_effect=completed
+            with mock.patch.object(feature_flow.state, "active_run_dir", return_value=run_dir), mock.patch.object(
+                feature_flow.providers, "run_logged_process", side_effect=completed
             ) as execute:
                 result = feature_flow.run_claude(
                     "claude-opus-5", "high", author_prompt, Path(directory)
@@ -2079,8 +2187,8 @@ class FeatureFlowTest(unittest.TestCase):
 
             prompt = json.dumps({"CONTROL": {"role": "reviewer"}})
             with mock.patch.object(
-                feature_flow, "active_run_dir", return_value=run_dir
-            ), mock.patch.object(feature_flow, "run_logged_process", side_effect=timeout) as execute:
+                feature_flow.state, "active_run_dir", return_value=run_dir
+            ), mock.patch.object(feature_flow.providers, "run_logged_process", side_effect=timeout) as execute:
                 result = feature_flow.run_claude(
                     "claude-opus-5", "high", prompt, Path(directory)
                 )
@@ -2137,8 +2245,8 @@ class FeatureFlowTest(unittest.TestCase):
                     False,
                 )
 
-            with mock.patch.object(feature_flow, "active_run_dir", return_value=run_dir), mock.patch.object(
-                feature_flow, "run_logged_process", side_effect=execute
+            with mock.patch.object(feature_flow.state, "active_run_dir", return_value=run_dir), mock.patch.object(
+                feature_flow.providers, "run_logged_process", side_effect=execute
             ) as invoked:
                 result = feature_flow.run_codex(
                     "gpt-5.6-sol", "xhigh", "prompt", Path(directory), "read-only"
@@ -2181,8 +2289,8 @@ class FeatureFlowTest(unittest.TestCase):
                     False,
                 )
 
-            with mock.patch.object(feature_flow, "active_run_dir", return_value=run_dir), mock.patch.object(
-                feature_flow, "run_logged_process", side_effect=completed
+            with mock.patch.object(feature_flow.state, "active_run_dir", return_value=run_dir), mock.patch.object(
+                feature_flow.providers, "run_logged_process", side_effect=completed
             ):
                 result = feature_flow.run_claude("model", "high", "prompt", Path(directory))
             self.assertEqual((result["ok"], result["error"], result["response"]), (False, "invalid_output", None))

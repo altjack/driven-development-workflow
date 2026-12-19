@@ -27,8 +27,8 @@
 - Artifact di feature in Markdown (`requirements.md`, `plan.md`,
   `validation.md`, `review-ledger.md`).
 - Checkpoint versionabile in JSON (`.feature-flow/state.json`).
-- Configurazione opzionale dei check del progetto consumer in
-  `.feature-flow.json` (JSON, comandi come array argv, senza shell).
+- Configurazione opzionale del progetto consumer in `.feature-flow.json`: check
+  (JSON, comandi come array argv, senza shell) e override dei modelli per gate.
 - Output di `run`/`status` in JSON compatto su stdout; eventi di avanzamento
   come JSON Lines su stderr.
 - Stato operativo completo, risposte raw dei provider e log conservati

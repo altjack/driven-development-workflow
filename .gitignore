@@ -4,3 +4,13 @@ __pycache__/
 .venv/
 build/
 dist/
+
+# solocode-env-ignore-start
+# Local environment files stay out of Git; templates remain committable.
+.env
+.env.*
+!.env*.example
+!.env*.sample
+!.env*.template
+!.env*.dist
+# solocode-env-ignore-end
