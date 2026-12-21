@@ -7,36 +7,23 @@
 
 ## Packaging e tool
 
-- Build system: `setuptools>=75` (`build-backend = "setuptools.build_meta"`).
-- Package name: `driven-development-workflow`; entry point CLI: `feature-flow`
-  (`feature_flow:main`).
-- Gestione ambienti, esecuzione e build tramite `uv`:
-  - `uv tool install` / `uv tool install --reinstall` per installare la CLI;
-  - `uv run feature-flow ...` per eseguire senza installazione globale;
-  - `uv build` per generare source distribution e wheel.
+- Build system: `setuptools>=75`.
+- Package `xreview`, entry point CLI `xreview` (`xreview:main`).
+- `uv tool install` per installare la CLI, `uv run xreview ...` senza installazione,
+  `uv build` per sdist e wheel.
 
-## CLI e provider esterni
+## Provider esterni
 
-- Provider richiesti: CLI `codex` e `claude`, con autenticazione valida.
-- I provider configurati sono definiti in `feature_flow/workflow.json`.
+- CLI `codex` (`codex exec -s read-only --output-schema`) o `claude`
+  (`claude -p --permission-mode plan --json-schema`), autenticate.
 
-## Persistenza e formati
+## Formati
 
-- Versionamento tramite Git; il runner richiede un repository Git con almeno
-  un commit.
-- Artifact di feature in Markdown (`requirements.md`, `plan.md`,
-  `validation.md`, `review-ledger.md`).
-- Checkpoint versionabile in JSON (`.feature-flow/state.json`).
-- Configurazione opzionale del progetto consumer in `.feature-flow.json`: check
-  (JSON, comandi come array argv, senza shell) e override dei modelli per gate.
-- Output di `run`/`status` in JSON compatto su stdout; eventi di avanzamento
-  come JSON Lines su stderr.
-- Stato operativo completo, risposte raw dei provider e log conservati
-  localmente sotto `~/.local/state/feature-flow/`.
+- Configurazione facoltativa `.xreview.json` nel repository consumer.
+- Output: un oggetto JSON su stdout, exit code 0/1/2.
+- Log e risposte raw sotto `$XDG_STATE_HOME/xreview/` (default `~/.local/state/xreview/`).
 
-## Test e validazione
+## Test
 
-- Test suite eseguita con `unittest`:
-  `uv run python -m unittest discover -s tests -v`.
-- Validazione della configurazione modelli/fallback:
-  `uv run feature-flow validate-config [--config <path>]`.
+- `unittest`: `uv run python -m unittest discover -s tests -v`. Il provider viene
+  sostituito da un reviewer finto e i repository sono Git temporanei.

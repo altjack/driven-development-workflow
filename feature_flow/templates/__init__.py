@@ -1,1 +1,0 @@
-"""Bundled workflow artifact templates."""

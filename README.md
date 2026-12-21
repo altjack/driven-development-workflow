@@ -1,194 +1,107 @@
-# Driven Development Workflow
+# xreview
 
-`feature-flow` è un runner deterministico per sviluppare una feature attraverso
-quattro gate indipendenti:
+`xreview` fa giudicare il lavoro di un agente da un modello di un **altro provider**,
+dopo che i check deterministici del progetto sono passati.
 
-1. definizione e review dei requirements;
-2. definizione e review del piano;
-3. implementazione e review del codice;
-4. validazione E2E e review finale.
+```text
+diff o documento ──► check (.xreview.json) ──► reviewer read-only ──► JSON + exit code
+                       │ falliti                (altro provider)
+                       └──► checks_failed, nessuna chiamata al modello
+```
 
-Il runner è implementato in Python, ma può essere utilizzato su repository
-scritti in qualsiasi linguaggio. Opera tramite Git, file Markdown e processi
-esterni, senza imporre uno stack applicativo al progetto consumer.
+Nasce come riduzione di `feature-flow`, il runner a quattro gate
+(requirements → plan → code → validation) di questo repository. L'orchestrazione
+(pianificare, scrivere, correggere) la fa l'agente in cui lavori. `xreview` fa solo il
+giudice indipendente. Il runner precedente resta nella history git, fino al commit
+`24e7e19`.
 
 ## Prerequisiti
 
-Sulla macchina che esegue il workflow devono essere disponibili:
-
-- [uv](https://docs.astral.sh/uv/);
-- Git;
-- Python 3.11 o successivo, installato o gestibile da `uv`;
-- le CLI dei provider configurati in `feature_flow/workflow.json`;
-- autenticazione valida per le CLI `codex` e `claude`.
-
-Il progetto consumer deve essere un repository Git con almeno un commit. Prima
-di iniziare è consigliato avere un working tree pulito: durante il gate `code`
-il runner crea automaticamente un commit con le modifiche accettate.
-
-## Installazione
-
-Da un checkout di questo repository:
+- [uv](https://docs.astral.sh/uv/), Git, Python 3.11 o successivo.
+- La CLI del provider reviewer (`codex` o `claude`), autenticata.
 
 ```bash
-uv tool install /path/to/driven-development-workflow
+uv tool install /path/to/feature-flow
+xreview --help
 ```
 
-Verificare che il comando sia disponibile:
+## Uso
 
 ```bash
-feature-flow --help
+xreview                                   # diff da HEAD, file non tracciati inclusi
+xreview --base main                       # tutto il lavoro del branch rispetto a main
+xreview --base main --context docs/plan.md  # diff confrontato con un piano
+xreview --file docs/plan.md --context docs/requirements.md  # review di un documento
+xreview --reviewer claude/claude-opus-5/high  # cambia reviewer per questa esecuzione
+xreview --dry-run                         # costruisce target e prompt, non chiama nulla
 ```
 
-Per aggiornare l'installazione dopo una nuova versione:
+Lo stdout è un oggetto JSON. Una riga su stderr indica il reviewer in uso.
 
-```bash
-uv tool install --reinstall /path/to/driven-development-workflow
-```
+| `status` | exit | Significato |
+|---|---|---|
+| `accepted` | 0 | nessun finding `blocker`, `critical` o `major` |
+| `needs_changes` | 1 | almeno un finding bloccante (vedi `findings`) |
+| `checks_failed` | 1 | un check è fallito: il modello non viene chiamato |
+| `dry_run` | 0 | solo anteprima: `prompt_chars` indica la dimensione |
+| `error` | 2 | errore di config, git, provider o hash (`error`) |
 
-Il package non deve essere copiato o installato come dipendenza applicativa nel
-progetto consumer: `feature-flow` è un tool globale e riceve il percorso del
-repository tramite `--repo`.
+Lo stato lo calcola il codice a partire dalle severità, non lo dichiara il modello.
+I finding `minor` sono note e non bloccano mai. Il reviewer deve restituire l'hash
+del target che ha ricevuto: se non coincide l'esito è `error`, mai `accepted`.
 
-## Preparazione di un progetto
+Dal diff restano sempre esclusi i file `.env*`, chiavi (`.pem`, `.key`, …), credenziali,
+`node_modules`, `.next`, `.cursor` e `graphify-out`. L'elenco compare in `target.excluded`.
+Le stesse regole valgono per `--file` e `--context`: un file escluso o fuori dal repository
+viene rifiutato, non letto. Il contenuto binario dei file non tracciati non viene inviato.
 
-Se `specs/` non esiste, inizializzalo prima del primo `start`:
+Limite noto: le esclusioni si basano sul percorso. Un segreto copiato o rinominato dentro
+un file dal nome innocuo (es. `.env` → `config.txt`) viene inviato. Per questo caso serve
+uno scanner di segreti, per esempio un check in `.xreview.json`.
 
-```bash
-feature-flow bootstrap --repo .
-# leggi specs/mission.md e approva:
-feature-flow bootstrap --approve --repo .
-# genera e approva poi specs/tech-stack.md nello stesso modo
-```
+Log, risposte raw e stdout/stderr dei check restano fuori dal repository, sotto
+`$XDG_STATE_HOME/xreview/` (default `~/.local/state/xreview/`). Il percorso è in `run_dir`.
 
-Il bootstrap crea `specs/features/` e un template di `specs/roadmap.md`, senza scegliere
-task. Claude Sonnet 5 crea soltanto le bozze mancanti di mission e tech stack dopo aver
-letto `CLAUDE.md` e/o `README.md` quando presenti.
+## Configurazione: `.xreview.json`
 
-Da `main` o `master`, con working tree pulito, aprire una task roadmap:
-
-```bash
-cd /path/to/project
-feature-flow start --task 4.5 --branch feature/user-login --repo .
-```
-
-`start` richiede una task aperta e univoca, rifiuta altre task attive e collisioni,
-crea il branch e `specs/features/<branch>/` e marca la task `[~]`. Non crea commit e
-non esegue push. Il workflow operativo non viene eseguito direttamente su `main` o
-`master`.
-
-La struttura minima del progetto diventa:
-
-```text
-project/
-├── .git/
-├── specs/
-│   └── features/
-│       └── feature/
-│           └── user-login/
-└── ...
-```
-
-È possibile fornire ulteriore contesto ai modelli attraverso questi file
-opzionali:
-
-```text
-AGENTS.md
-CLAUDE.md
-specs/mission.md
-specs/tech-stack.md
-specs/roadmap.md
-```
-
-`specs/roadmap.md` dovrebbe descrivere la task selezionata, mentre missione e
-tech stack aiutano autori e reviewer a rispettare i contratti del progetto.
-Il runner include soltanto la sezione roadmap attiva e rifiuta context pack oltre i
-budget configurati in `workflow.json`.
-
-Le task di roadmap riconosciute usano una sezione e una riga stato esplicite:
-
-```markdown
-## Fase 4.5 — UI upload token
-
-> **Stato**: `[ ]` da iniziare → branch `feature/upload-token`
-```
-
-I marker supportati sono `[ ]`, `[~]` e `[x]`. Checkbox interne alla descrizione non
-vengono contate; `status` segnala ID duplicati, stati mancanti e più fasi attive.
-
-Per eseguire verifiche deterministiche dopo l'autore `code` o `validation`, aggiungere
-al repository consumer una configurazione senza shell:
+Facoltativa, nella root del repository consumer:
 
 ```json
 {
-  "checks": {
-    "code": [
-      {"name": "test", "command": ["npm", "test"], "timeout_seconds": 300}
-    ],
-    "validation": []
-  }
+  "reviewer": "codex/gpt-5.6-luna/high",
+  "checks": [
+    {"name": "test", "command": ["npm", "test"], "timeout_seconds": 300}
+  ],
+  "timeout_seconds": 1500,
+  "max_chars": 250000
 }
 ```
 
-I comandi di `.feature-flow.json` sono array argv portabili; exit code, durata e log
-restano separati dai test dichiarati dal modello nel ledger.
+- `reviewer`: `provider/model[/effort]`, con provider `codex` o `claude`. Default
+  `codex/gpt-5.6-luna/high`. Il nome del modello non viene verificato: un modello
+  sbagliato o non disponibile per il tuo account emerge alla prima chiamata come
+  `error` (vedi `provider_logs.stdout`). Scegli un provider diverso da quello dell'agente
+  che ha scritto il codice.
+- `checks`: comandi argv senza shell, eseguiti in ordine prima della review del diff.
+  Non vengono eseguiti con `--file` né con `--dry-run`.
+- `max_chars`: oltre questo limite il prompt viene rifiutato, mai troncato.
 
-Se un check fallisce, il runner restituisce all'autore comando, exit code e percorsi
-dei log, con al massimo due correzioni automatiche per gate, anche attraverso le
-riprese. La review parte dopo il superamento dei check; esaurite le correzioni,
-il workflow si ferma in `needs_user`. Ogni tentativo conserva log separati.
-La validazione mantiene il divieto di modificare codice già accettato: se serve
-una correzione applicativa, usare `reopen code` sul finding dopo l'arresto.
-L'output e il ledger espongono `checks_status`: `passed`, `failed`,
-`not_configured` (nessun check indipendente configurato) o `not_run`.
+Migrazione da `.feature-flow.json`: copia in `checks` la lista che prima stava sotto
+`checks.code`. Gli override `models` vanno sostituiti con `reviewer`.
 
-## Documentazione
+## Integrazione
 
-- [Eseguire il workflow](docs/esecuzione.md): stato, prova senza provider, esecuzione, recovery e decisioni richieste.
-- [Scegliere i modelli](docs/modelli.md): override nel progetto e flag al lancio.
-- [Artifact e comportamento Git](docs/artifact-e-git.md): file prodotti, commit e regole sul working tree.
+- **Agente (Claude Code, Codex, …):** chiedi all'agente di eseguire `xreview --base main`
+  prima di dichiarare finito il lavoro e di correggere ogni finding bloccante.
+  Una skill pronta è in
+  [integrations/claude-code/xreview/SKILL.md](integrations/claude-code/xreview/SKILL.md).
+- **CI:** esegui `xreview --base origin/main` come step della pipeline. L'exit code
+  diverso da 0 blocca la PR.
 
-## Utilizzo da un'altra directory
-
-Non è necessario entrare nel repository consumer:
-
-```bash
-feature-flow status --repo /path/to/project
-feature-flow run --repo /path/to/project
-```
-
-## Sviluppo del package
-
-Validare la configurazione dei modelli e dei fallback:
-
-```bash
-uv run feature-flow validate-config
-```
-
-Per controllare un file candidato senza sostituire quello incluso nel package:
-
-```bash
-uv run feature-flow validate-config --config /path/to/workflow.json
-```
-
-La validazione controlla versione, campi richiesti, sandbox Codex, indipendenza dei
-modelli, trigger duplicati e raggiungibilità dei fallback. Una route senza fallback
-ferma il workflow in `needs_user`.
-
-Eseguire la suite:
+## Sviluppo
 
 ```bash
 uv run python -m unittest discover -s tests -v
-```
-
-Costruire source distribution e wheel:
-
-```bash
+uv run xreview --dry-run
 uv build
-```
-
-Durante lo sviluppo, la CLI può essere eseguita senza installazione globale:
-
-```bash
-uv run feature-flow --help
 ```
