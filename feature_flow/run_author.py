@@ -7,11 +7,10 @@ from .artifacts import artifact_ready
 from .config import validate_runtime_pair
 from .constants import CHECK_MAX_RETRIES, ProviderFailure
 from .context import context_pack
-from .fallback import apply_fallback, call_provider
 from .gitops import code_hash
 from .ledger import append_author_response, needs_user
 from .process import run_consumer_checks
-from .run_context import Run
+from .run_context import Run, call_role, stop_unless_fallback
 from .state import record_event
 
 
@@ -24,12 +23,11 @@ def code_changed_during_validation(run: Run) -> bool:
 
 def author_step(run: Run) -> bool:
     """One author turn. Returns True when the run loop must stop."""
-    state, unit, progress = run.state, run.unit, run.progress
+    state, unit = run.state, run.unit
     validate_runtime_pair(state)
     open_findings = state.get("findings", [])
     state.update(phase="author_in_progress", author_start_hash=run.current_hash())
     run.save()
-    run.calls += 1
     prompt = context_pack(
         run.root,
         run.artifact,
@@ -39,32 +37,9 @@ def author_step(run: Run) -> bool:
         state.get("findings", []),
         state.get("base_commit"),
     )
-    record_event(
-        state, "context_ready", progress, role="author",
-        chars=len(prompt), estimated_tokens=(len(prompt) + 3) // 4,
-    )
-    record_event(
-        state, "provider_started", progress, role="author",
-        provider=state["author_route"]["provider"], model=state["author_route"]["model"],
-    )
-    run.save()
-
-    def author_progress(**activity):
-        record_event(state, "provider_progress", progress, role="author", **activity)
-        run.save()
-
     try:
-        result = call_provider(
-            run.provider,
-            state["author_route"],
-            prompt,
-            run.root,
-            state.get("author_session"),
-            run.run_dir / f"{run.calls:02d}-author.json",
-            author_progress if progress else None,
-        )
+        result = call_role(run, "author", prompt)
     except ProviderFailure as error:
-        record_event(state, "provider_failed", progress, role="author", category=error.category)
         if run.current_hash() != state.get("author_start_hash"):
             needs_user(
                 state,
@@ -79,21 +54,7 @@ def author_step(run: Run) -> bool:
             return True
         state["phase"] = "author_needed"
         state.pop("author_start_hash", None)
-        if apply_fallback(state, "author", run.config, run.ledger, error.category):
-            run.save()
-            return False
-        state["provider_error"] = {"role": "author", "category": error.category}
-        needs_user(
-            state,
-            {
-                "id": f"author_provider_{error.category}",
-                "question": f"Provider autore fermato: {error.category}",
-            },
-        )
-        run.save()
-        return True
-    record_event(state, "provider_finished", progress, role="author")
-    state["author_session"] = result["session_id"]
+        return stop_unless_fallback(run, "author", error.category)
     if code_changed_during_validation(run):
         needs_user(
             state,

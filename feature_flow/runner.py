@@ -12,7 +12,7 @@ from .repo_inspect import inspect_repo
 from .routing import effective_workflow, set_routes
 from .run_author import author_step
 from .run_context import Run, initial_state
-from .run_decisions import decide_artifact_commit, decide_code_commit
+from .run_decisions import COMMIT_DECISIONS, decide_commit
 from .run_review import review_step
 from .state import read_state, record_event
 
@@ -136,11 +136,8 @@ def run_artifact(
         run.save()
 
         while state["status"] == "running":
-            if state["phase"] == "code_commit_decision":
-                decide_code_commit(run)
-                break
-            if state["phase"] == "artifact_decision":
-                decide_artifact_commit(run)
+            if state["phase"] in COMMIT_DECISIONS:
+                decide_commit(run, state["phase"])
                 break
             step = author_step if state["phase"] == "author_needed" else review_step
             if step(run):

@@ -56,6 +56,62 @@ class Run:
         self.save()
 
 
+def call_role(run: Run, role: str, prompt: str) -> dict:
+    """One provider call for `role`, with its events. Re-raises ProviderFailure."""
+    state, progress = run.state, run.progress
+    run.calls += 1
+    record_event(
+        state, "context_ready", progress, role=role,
+        chars=len(prompt), estimated_tokens=(len(prompt) + 3) // 4,
+    )
+    route = state[f"{role}_route"]
+    record_event(
+        state, "provider_started", progress, role=role,
+        provider=route["provider"], model=route["model"],
+    )
+    run.save()
+
+    def on_progress(**activity):
+        record_event(state, "provider_progress", progress, role=role, **activity)
+        run.save()
+
+    try:
+        result = call_provider(
+            run.provider,
+            route,
+            prompt,
+            run.root,
+            state.get(f"{role}_session"),
+            run.run_dir / f"{run.calls:02d}-{role}.json",
+            on_progress if progress else None,
+        )
+    except ProviderFailure as error:
+        record_event(state, "provider_failed", progress, role=role, category=error.category)
+        raise
+    record_event(state, "provider_finished", progress, role=role)
+    state[f"{role}_session"] = result["session_id"]
+    return result
+
+
+def stop_unless_fallback(run: Run, role: str, category: str) -> bool:
+    """Switch to the fallback route or stop for the user. True when the loop must stop."""
+    state = run.state
+    if apply_fallback(state, role, run.config, run.ledger, category):
+        run.save()
+        return False
+    state["provider_error"] = {"role": role, "category": category}
+    label = "autore" if role == "author" else role
+    needs_user(
+        state,
+        {
+            "id": f"{role}_provider_{category}",
+            "question": f"Provider {label} fermato: {category}",
+        },
+    )
+    run.save()
+    return True
+
+
 def fresh_state(root: Path, branch: str, unit: str, workflow: dict, **fields) -> dict:
     """State of a unit that has not had any turn yet; `fields` override the defaults."""
     state = {

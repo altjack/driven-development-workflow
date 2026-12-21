@@ -3,16 +3,14 @@ from __future__ import annotations
 from .config import review_limit, validate_runtime_pair
 from .constants import ProviderFailure
 from .context import context_pack
-from .fallback import apply_fallback, call_provider
 from .ledger import finalize_pending_review, needs_user
 from .run_author import code_changed_during_validation
-from .run_context import Run
-from .state import record_event
+from .run_context import Run, call_role, stop_unless_fallback
 
 
 def review_step(run: Run) -> bool:
     """One reviewer turn. Returns True when the run loop must stop."""
-    state, unit, progress = run.state, run.unit, run.progress
+    state, unit = run.state, run.unit
     limit = review_limit(run.config, unit)
     if state["review_round"] >= limit:
         needs_user(
@@ -29,7 +27,6 @@ def review_step(run: Run) -> bool:
     validate_runtime_pair(state)
     reviewed_hash = run.current_hash()
     state["target_hash"] = reviewed_hash
-    run.calls += 1
     prompt = context_pack(
         run.root,
         run.artifact,
@@ -39,47 +36,10 @@ def review_step(run: Run) -> bool:
         state.get("findings", []) + state.get("resolutions", []),
         state.get("base_commit"),
     )
-    record_event(
-        state, "context_ready", progress, role="reviewer",
-        chars=len(prompt), estimated_tokens=(len(prompt) + 3) // 4,
-    )
-    record_event(
-        state, "provider_started", progress, role="reviewer",
-        provider=state["reviewer_route"]["provider"], model=state["reviewer_route"]["model"],
-    )
-    run.save()
-
-    def reviewer_progress(**activity):
-        record_event(state, "provider_progress", progress, role="reviewer", **activity)
-        run.save()
-
     try:
-        result = call_provider(
-            run.provider,
-            state["reviewer_route"],
-            prompt,
-            run.root,
-            state.get("reviewer_session"),
-            run.run_dir / f"{run.calls:02d}-reviewer.json",
-            reviewer_progress if progress else None,
-        )
+        result = call_role(run, "reviewer", prompt)
     except ProviderFailure as error:
-        record_event(state, "provider_failed", progress, role="reviewer", category=error.category)
-        if apply_fallback(state, "reviewer", run.config, run.ledger, error.category):
-            run.save()
-            return False
-        state["provider_error"] = {"role": "reviewer", "category": error.category}
-        needs_user(
-            state,
-            {
-                "id": f"reviewer_provider_{error.category}",
-                "question": f"Provider reviewer fermato: {error.category}",
-            },
-        )
-        run.save()
-        return True
-    record_event(state, "provider_finished", progress, role="reviewer")
-    state["reviewer_session"] = result["session_id"]
+        return stop_unless_fallback(run, "reviewer", error.category)
     validate_runtime_pair(state)
     if code_changed_during_validation(run):
         needs_user(

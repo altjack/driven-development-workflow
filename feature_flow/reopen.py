@@ -9,7 +9,23 @@ from .fallback import workflow_lock
 from .gitops import code_hash, sha256
 from .repo_inspect import inspect_repo
 from .routing import effective_workflow
+from .run_context import fresh_state
 from .state import read_state, write_json
+
+
+def restart_unit(
+    state_dir: Path, previous: dict, root: Path, branch: str, unit: str, **fields
+) -> str:
+    """Back up the previous state, replace it with a fresh one, return the backup path."""
+    backup = state_dir / "backups" / f"reopen-{fields['reopened_from']['id']}.json"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    write_json(backup, previous)
+    workflow, custom = effective_workflow(root, unit, load_config())
+    state = fresh_state(root, branch, unit, workflow, **fields)
+    if custom:
+        state["custom_routing"] = True
+    write_json(state_dir / "state.json", state)
+    return str(backup)
 
 
 def reopen_code(repo: Path, finding_id: str) -> dict:
@@ -18,9 +34,8 @@ def reopen_code(repo: Path, finding_id: str) -> dict:
         raise ValueError("validation is not waiting for a user decision")
     root = Path(observed["repo"])
     state_dir = Path(observed["state_dir"])
-    state_file = state_dir / "state.json"
     with workflow_lock(state_dir):
-        previous = read_state(root, observed["branch"], state_file)
+        previous = read_state(root, observed["branch"], state_dir / "state.json")
         if not previous:
             raise ValueError("workflow state not found")
         if previous.get("unit") != "validation.md":
@@ -35,47 +50,32 @@ def reopen_code(repo: Path, finding_id: str) -> dict:
             raise ValueError("accepted code changed before reopen")
 
         reopen_id = uuid4().hex[:12]
-        backup_dir = state_dir / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        write_json(backup_dir / f"reopen-{reopen_id}.json", previous)
-        workflow, custom = effective_workflow(root, "code", load_config())
+        branch = previous["branch"]
         reopened_finding = {
             **finding,
             "owner": "author",
             "origin": "validation.md",
             "original_owner": finding.get("owner"),
         }
-        state = {
-            "version": 1,
-            "repo": str(root),
-            "branch": previous["branch"],
-            "unit": "code",
-            "status": "running",
-            "phase": "author_needed",
-            "review_round": 0,
-            "target_hash": target_hash,
-            "author_model": workflow["author"]["model"],
-            "reviewer_model": workflow["reviewer"]["model"],
-            "author_route": dict(workflow["author"]),
-            "reviewer_route": dict(workflow["reviewer"]),
-            "author_session": None,
-            "reviewer_session": None,
-            "findings": [reopened_finding],
-            "fallbacks": [],
-            "base_commit": base_commit,
-            "tests": [],
-            "verified_checks": [],
-            "reopened_from": {
+        backup = restart_unit(
+            state_dir,
+            previous,
+            root,
+            branch,
+            "code",
+            target_hash=target_hash,
+            findings=[reopened_finding],
+            base_commit=base_commit,
+            tests=[],
+            verified_checks=[],
+            reopened_from={
                 "id": reopen_id,
                 "unit": "validation.md",
                 "finding": finding_id,
                 "validation_run_id": previous.get("run_id"),
             },
-        }
-        if custom:
-            state["custom_routing"] = True
-        write_json(state_file, state)
-        ledger = root / "specs" / "features" / state["branch"] / "review-ledger.md"
+        )
+        ledger = root / "specs" / "features" / branch / "review-ledger.md"
         with ledger.open("a") as output:
             output.write(
                 f"\n## validation.md - reopen {finding_id}\n"
@@ -91,7 +91,7 @@ def reopen_code(repo: Path, finding_id: str) -> dict:
         "unit": "code",
         "finding": finding_id,
         "target_hash": target_hash,
-        "backup": str(backup_dir / f"reopen-{reopen_id}.json"),
+        "backup": backup,
         "next": {"action": "run"},
     }
 
@@ -115,30 +115,17 @@ def reopen_requirements(repo: Path, reason: str) -> dict:
     ):
         raise ValueError("requirements are not accepted")
     state_dir = Path(observed["state_dir"])
-    state_file = state_dir / "state.json"
     with workflow_lock(state_dir):
-        previous = read_state(root, branch, state_file)
+        previous = read_state(root, branch, state_dir / "state.json")
         reopen_id = uuid4().hex[:12]
-        backup_dir = state_dir / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        write_json(backup_dir / f"reopen-{reopen_id}.json", previous)
-        workflow, custom = effective_workflow(root, "requirements.md", load_config())
-        state = {
-            "version": 1,
-            "repo": str(root),
-            "branch": branch,
-            "unit": "requirements.md",
-            "status": "running",
-            "phase": "author_needed",
-            "review_round": 0,
-            "target_hash": requirements_hash,
-            "author_model": workflow["author"]["model"],
-            "reviewer_model": workflow["reviewer"]["model"],
-            "author_route": dict(workflow["author"]),
-            "reviewer_route": dict(workflow["reviewer"]),
-            "author_session": None,
-            "reviewer_session": None,
-            "findings": [
+        backup = restart_unit(
+            state_dir,
+            previous,
+            root,
+            branch,
+            "requirements.md",
+            target_hash=requirements_hash,
+            findings=[
                 {
                     "id": "requirements_reopen",
                     "owner": "author",
@@ -146,12 +133,8 @@ def reopen_requirements(repo: Path, reason: str) -> dict:
                     "origin": "requirements.md",
                 }
             ],
-            "fallbacks": [],
-            "reopened_from": {"id": reopen_id, "unit": "requirements.md", "reason": reason},
-        }
-        if custom:
-            state["custom_routing"] = True
-        write_json(state_file, state)
+            reopened_from={"id": reopen_id, "unit": "requirements.md", "reason": reason},
+        )
         with ledger.open("a") as output:
             for artifact in ("requirements.md", "plan.md", "code"):
                 output.write(
@@ -165,6 +148,6 @@ def reopen_requirements(repo: Path, reason: str) -> dict:
         "status": "reopened",
         "unit": "requirements.md",
         "reason": reason,
-        "backup": str(backup_dir / f"reopen-{reopen_id}.json"),
+        "backup": backup,
         "next": {"action": "run"},
     }

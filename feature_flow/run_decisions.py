@@ -20,60 +20,42 @@ def latest_answer(state: dict, finding_id: str) -> str:
     return (resolution or {}).get("user_answer", "").strip().lower()
 
 
-def decide_code_commit(run: Run) -> None:
-    """Apply the user's answer to the code_commit question; the run loop stops after it."""
+def _commit_code(run: Run) -> str:
     state = run.state
-    answer = latest_answer(state, "code_commit")
-    if answer == "commit":
-        try:
-            state["result_commit"] = commit_code(run.root, run.branch, state["base_commit"])
-        except ValueError:
-            needs_user(
-                state,
-                {"id": "code_commit", "question": "Commit del codice fallito", "choices": CHOICES},
-                "code_commit_decision",
-            )
-            run.save()
-            return
-        state["code_commit"] = {"status": "committed", "commit": state["result_commit"]}
-    elif answer == "leave uncommitted":
-        state["code_commit"] = {"status": "skipped"}
-    else:
-        needs_user(
-            state,
-            {"id": "code_commit", "question": ANSWER_QUESTION, "choices": CHOICES},
-            "code_commit_decision",
-        )
-        run.save()
-        return
-    state.update(status="accepted", phase="closed", findings=[])
-    run.save()
+    state["result_commit"] = commit_code(run.root, run.branch, state["base_commit"])
+    return state["result_commit"]
 
 
-def decide_artifact_commit(run: Run) -> None:
-    """Apply the user's answer to the commit_artifacts question; the run loop stops after it."""
+def _commit_artifacts(run: Run) -> str:
+    return commit_artifacts(run.root, run.branch)
+
+
+# resume phase -> (finding id, commit function, state key, failure question)
+COMMIT_DECISIONS = {
+    "code_commit_decision": (
+        "code_commit", _commit_code, "code_commit", "Commit del codice fallito",
+    ),
+    "artifact_decision": (
+        "commit_artifacts", _commit_artifacts, "artifact_commit", "Commit degli artifact fallito",
+    ),
+}
+
+
+def decide_commit(run: Run, phase: str) -> None:
+    """Apply the user's answer to a commit question; the run loop stops after it."""
+    finding_id, commit, state_key, error_question = COMMIT_DECISIONS[phase]
     state = run.state
-    answer = latest_answer(state, "commit_artifacts")
+    answer = latest_answer(state, finding_id)
+    question = ANSWER_QUESTION
     if answer == "commit":
         try:
-            artifact_commit = commit_artifacts(run.root, run.branch)
+            state[state_key] = {"status": "committed", "commit": commit(run)}
         except ValueError:
-            needs_user(
-                state,
-                {"id": "artifact_commit_failed", "question": "Commit degli artifact fallito"},
-            )
-            run.save()
-            return
-        state["artifact_commit"] = {"status": "committed", "commit": artifact_commit}
+            question = error_question
     elif answer == "leave uncommitted":
-        state["artifact_commit"] = {"status": "skipped"}
+        state[state_key] = {"status": "skipped"}
+    if answer in CHOICES and question == ANSWER_QUESTION:
+        state.update(status="accepted", phase="closed", findings=[])
     else:
-        needs_user(
-            state,
-            {"id": "commit_artifacts", "question": ANSWER_QUESTION, "choices": CHOICES},
-            "artifact_decision",
-        )
-        run.save()
-        return
-    state.update(status="accepted", phase="closed", findings=[])
+        needs_user(state, {"id": finding_id, "question": question, "choices": CHOICES}, phase)
     run.save()
